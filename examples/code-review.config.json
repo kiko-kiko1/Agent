@@ -1,0 +1,39 @@
+{
+  "repo": {
+    "id": "example/org-repo",
+    "platform": "local-git",
+    "owner": "example",
+    "name": "org-repo",
+    "defaultBranch": "origin/main",
+    "teamId": "default",
+    "enabled": true,
+    "ruleSetIds": ["org-basic"]
+  },
+  "teams": {
+    "default": {
+      "id": "default",
+      "strictness": "medium",
+      "maxCommentsPerPR": 20,
+      "minConfidence": 0.7,
+      "blockOn": ["P0", "P1"],
+      "rulesets": ["org-basic"],
+      "rules": {
+        "tests-for-behavior-change": {
+          "severity": "P1"
+        }
+      }
+    }
+  },
+  "rulesets": {
+    "org-basic": {
+      "rules": [
+        "review-only-changed-lines",
+        "must-explain-risk",
+        "no-secret-leak",
+        "typescript-run-typecheck",
+        "tests-for-behavior-change"
+      ]
+    }
+  },
+  "ignore": ["**/*.md", "dist/**", "node_modules/**"]
+}
