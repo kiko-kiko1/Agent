@@ -1,0 +1,11 @@
+{
+  "id": "04deed59",
+  "timestamp": "2026-08-07T09:49:34.441Z",
+  "kind": "tool_call_error",
+  "title": "diagnostic smoke test",
+  "data": {
+    "toolName": "list_files",
+    "result": "MCP error smoke test"
+  },
+  "repairPrompt": "你是当前 Agent 项目的自动修复助手。\n请读取错误报告：/Users/bytedance/Desktop/廖可/Agent/.agent/errors-smoke/2026-08-07T09-49-34-441Z-tool_call_error-04deed59.json\n先判断失败属于模型调用、工具调用、参数 schema、权限、上下文还是业务逻辑问题。\n然后给出最小修复方案；如果可以直接修复代码，请只修改必要文件，并运行类型检查验证。\n错误类型：tool_call_error"
+}

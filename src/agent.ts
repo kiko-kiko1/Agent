@@ -24,7 +24,25 @@ import {
   normalizeToolArguments,
   stringifyToolResult,
 } from "./agent/tool-call-utils.ts";
-import { inspect } from "node:util";
+import { maybeOffloadContext } from "./agent/context-offload.ts";
+import type { ContextOffloadConfig } from "./agent/context-offload.ts";
+import { buildRagPrompt } from "./agent/rag.ts";
+import type { RagConfig } from "./agent/rag.ts";
+import { ToolRegistry } from "./agent/tool-registry.ts";
+import {
+  isToolResultError,
+  serializeError,
+  truncateForDiagnostic,
+  writeDiagnostic,
+} from "./agent/diagnostics.ts";
+import type { DiagnosticsConfig } from "./agent/diagnostics.ts";
+import { checkToolPermission } from "./agent/permission.ts";
+import type {
+  PermissionConfig,
+  PermissionDecision,
+} from "./agent/permission.ts";
+import { AgentTracer, elapsedMs, nowMs } from "./agent/tracing.ts";
+import type { TracingConfig } from "./agent/tracing.ts";
 
 export interface AgentConfig {
   model?: string;
@@ -36,6 +54,11 @@ export interface AgentConfig {
   maxSteps?: number;
   enableMcpTools?: boolean;
   skills?: SkillMeta[];
+  contextOffload?: ContextOffloadConfig;
+  rag?: RagConfig;
+  diagnostics?: DiagnosticsConfig;
+  permission?: PermissionConfig;
+  tracing?: TracingConfig;
 }
 
 export class Agent {
@@ -46,6 +69,7 @@ export class Agent {
   private mcpTools: McpTool[] = [];
   private lastContextUsageSnapshot?: ContextUsageSnapshot;
   private loadedSkillNames = new Set<string>();
+  private toolRegistry = new ToolRegistry();
 
   constructor(config: AgentConfig = {}) {
     this.config = {
@@ -57,11 +81,19 @@ export class Agent {
       tools: [],
       maxSteps: 10,
       enableMcpTools: true,
+      contextOffload: {},
+      rag: {},
+      diagnostics: {},
+      permission: {},
+      tracing: {},
       ...config,
     };
     this.mcpClient = new Client({ name: "mini-helixent", version: "1.0.0" });
+    if (this.config.systemPrompt) {
+      this.setSystemPrompt(this.config.systemPrompt);
+    }
     if (this.config.tools) {
-      this.tools.push(...this.config.tools);
+      this.config.tools.forEach((tool) => this.addTool(tool));
     }
   }
 
@@ -80,13 +112,14 @@ export class Agent {
 
     const { tools } = await this.mcpClient.listTools();
     this.mcpTools = tools as McpTool[];
-    console.log(
-      `[MCP] 已连接，加载工具：${this.mcpTools.map((t) => t.name).join(", ")}`,
+    this.mcpTools.forEach((tool) =>
+      this.toolRegistry.registerMcpTool(tool, this.mcpClient),
     );
   }
 
   addTool(tool: Tool): this {
     this.tools.push(tool);
+    this.toolRegistry.registerLocalTool(tool);
     return this;
   }
 
@@ -147,7 +180,6 @@ export class Agent {
       return false;
     }
 
-    console.log(`[Agent] 加载技能：${skill.name}`);
     this.messages.push({
       role: "system",
       content: [
@@ -180,20 +212,13 @@ export class Agent {
   private async callModel(
     onChunk?: (chunk: string) => void,
     includeMcpTools = true,
+    extraMessages: Message[] = [],
+    tracer?: AgentTracer,
   ): Promise<AssistantMessage> {
-    // 处理message
-    const contextMessage = await trimMessage(this.messages);
-    console.log(
-      "🚀 ~ Agent ~ callModel ~ this.messages:",
-      inspect(this.messages, {
-        depth: null,
-        colors: true,
-        maxArrayLength: null,
-        maxStringLength: null,
-      }),
-    );
+    const requestMessages = [...this.messages, ...extraMessages];
+    const contextMessage = await trimMessage(requestMessages);
     this.lastContextUsageSnapshot = createContextUsageSnapshot(
-      this.messages,
+      requestMessages,
       contextMessage,
     );
     const body: Record<string, unknown> = {
@@ -202,46 +227,90 @@ export class Agent {
       stream: this.config.stream,
     };
 
-    if (
-      includeMcpTools &&
-      this.config.enableMcpTools &&
-      this.mcpTools.length > 0
-    ) {
-      body.tools = this.mcpTools.map((t) => ({
-        type: "function",
-        function: {
-          name: t.name,
-          description: t.description,
-          parameters: t.inputSchema,
-        },
-      }));
+    const modelTools = includeMcpTools
+      ? this.toolRegistry.listModelTools()
+      : [];
+    if (modelTools.length > 0) {
+      body.tools = modelTools;
     }
 
-    const res = await fetch(this.config.baseUrl!, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+    const modelCallStartedAt = nowMs();
+    tracer?.addStep("model_call", {
+      model: this.config.model,
+      stream: this.config.stream,
+      rawMessageCount: requestMessages.length,
+      sentMessageCount: contextMessage.length,
+      contextUsage: this.lastContextUsageSnapshot,
+      tools: modelTools.map((tool) => ({
+        name: tool.function.name,
+        description: tool.function.description,
+        parameters: tool.function.parameters,
+      })),
     });
 
-    if (!res.ok) {
-      const errorText = await res.text().catch(() => "");
-      throw new Error(`HTTP error! status: ${res.status} ${errorText}`);
+    try {
+      const res = await fetch(this.config.baseUrl!, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+
+      if (!res.ok) {
+        const errorText = await res.text().catch(() => "");
+        throw new Error(`HTTP error! status: ${res.status} ${errorText}`);
+      }
+
+      let message: AssistantMessage;
+
+      if (this.config.stream && res.body) {
+        message = await readOllamaStream(res.body, onChunk);
+      } else {
+        const data = await res.json();
+        message = data.message;
+      }
+
+      if (!message.content && !message.tool_calls?.length) {
+        message.content = "模型返回了空响应，请换个说法再试。";
+      }
+
+      tracer?.addStep(
+        "model_response",
+        {
+          role: message.role,
+          content: message.content,
+          tool_calls: message.tool_calls,
+        },
+        elapsedMs(modelCallStartedAt),
+      );
+
+      return message;
+    } catch (error) {
+      const report = await writeDiagnostic(
+        {
+          kind: "model_call_error",
+          title: "模型调用失败",
+          error: serializeError(error),
+          data: truncateForDiagnostic({
+            baseUrl: this.config.baseUrl,
+            model: this.config.model,
+            stream: this.config.stream,
+            rawMessages: requestMessages,
+            sentMessages: contextMessage,
+            tools: modelTools.map((tool) => ({
+              name: tool.function.name,
+              description: tool.function.description,
+              parameters: tool.function.parameters,
+            })),
+          }),
+        },
+        this.config.diagnostics,
+      );
+      tracer?.addStep("diagnostic_written", {
+        kind: "model_call_error",
+        path: report?.jsonPath,
+      });
+      throw error;
     }
-
-    let message: AssistantMessage;
-
-    if (this.config.stream && res.body) {
-      message = await readOllamaStream(res.body, onChunk);
-    } else {
-      const data = await res.json();
-      message = data.message;
-    }
-
-    if (!message.content && !message.tool_calls?.length) {
-      message.content = "模型返回了空响应，请换个说法再试。";
-    }
-
-    return message;
   }
 
   private async runMiddleware<T extends keyof Middleware>(
@@ -259,65 +328,418 @@ export class Agent {
     }
   }
 
+  private async buildRagMessages(userInput: string): Promise<Message[]> {
+    const prompt = await buildRagPrompt(userInput, this.config.rag);
+    if (!prompt) return [];
+
+    return [{ role: "system", content: prompt }];
+  }
+
   async run(
     userInput: string,
     onChunk?: (chunk: string) => void,
   ): Promise<string> {
-    const matchedSkill = await this.selectSkillForInput(userInput);
-    if (matchedSkill) {
-      this.injectSkill(matchedSkill);
-    }
+    const tracer = new AgentTracer(userInput, this.config.tracing);
+    try {
+      const matchedSkill = await this.selectSkillForInput(userInput);
+      tracer.addStep("skill_match", {
+        matched: matchedSkill
+          ? {
+              name: matchedSkill.name,
+              description: matchedSkill.description,
+              skillDir: matchedSkill.skillDir,
+            }
+          : null,
+      });
+      if (matchedSkill) {
+        this.injectSkill(matchedSkill);
+      }
 
-    this.messages.push({ role: "user", content: userInput });
-    this.runMiddleware("beforeAgentRun", {
-      messages: this.messages,
-      tools: this.tools,
-      systemPrompt: this.config.systemPrompt,
-    });
+      this.messages.push({ role: "user", content: userInput });
+      const ragMessages = await this.buildRagMessages(userInput);
+      if (ragMessages.length > 0) {
+        tracer.addStep("rag_injected", {
+          count: ragMessages.length,
+          messages: ragMessages,
+        });
+      }
+      await this.runMiddleware("beforeAgentRun", {
+        messages: this.messages,
+        tools: this.tools,
+        systemPrompt: this.config.systemPrompt,
+      });
 
-    let assistantMsg = await this.callModel(onChunk);
-    this.messages.push(assistantMsg);
-
-    const maxToolCalls = this.config.maxSteps || 10;
-    let toolCallCount = 0;
-
-    while (
-      assistantMsg.tool_calls &&
-      assistantMsg.tool_calls.length > 0 &&
-      toolCallCount < maxToolCalls
-    ) {
-      const toolMessages = await Promise.all(
-        assistantMsg.tool_calls.map(async (toolCall): Promise<ToolMessage> => {
-          const { arguments: args } = toolCall.function;
-          const result = await this.mcpClient.callTool({
-            name: toolCall.function.name,
-            arguments: normalizeToolArguments(args),
-          });
-          return {
-            role: "tool",
-            content: stringifyToolResult(result),
-          };
-        }),
+      let assistantMsg = await this.callModel(
+        onChunk,
+        true,
+        ragMessages,
+        tracer,
       );
-
-      this.messages.push(...toolMessages);
-
-      assistantMsg = await this.callModel(onChunk);
       this.messages.push(assistantMsg);
-      toolCallCount++;
+
+      const maxToolCalls = this.config.maxSteps || 10;
+      let toolCallCount = 0;
+
+      while (
+        assistantMsg.tool_calls &&
+        assistantMsg.tool_calls.length > 0 &&
+        toolCallCount < maxToolCalls
+      ) {
+        const toolMessages = await Promise.all(
+          assistantMsg.tool_calls.map(
+            async (toolCall): Promise<ToolMessage> => {
+              const { arguments: args } = toolCall.function;
+              const toolName = toolCall.function.name;
+              const rawArgs = normalizeToolArguments(args) ?? {};
+              const normalizedArgs = this.toolRegistry.normalizeArgs(
+                toolName,
+                rawArgs,
+              );
+              const toolMeta = this.toolRegistry.get(toolName);
+              const middlewareContext = {
+                messages: this.messages,
+                tools: this.tools,
+                systemPrompt: this.config.systemPrompt,
+              };
+
+              tracer.addStep("tool_call", {
+                toolName,
+                rawArgs,
+                normalizedArgs,
+                tool: toolMeta
+                  ? {
+                      name: toolMeta.name,
+                      source: toolMeta.source,
+                      riskLevel: toolMeta.riskLevel,
+                      description: toolMeta.description,
+                    }
+                  : undefined,
+              });
+
+              await this.runMiddleware("beforeToolCall", middlewareContext, {
+                toolName,
+                rawArgs,
+                normalizedArgs,
+                tool: toolMeta,
+              });
+              await this.runMiddleware(
+                "beforeToolExecution",
+                middlewareContext,
+                {
+                  toolName,
+                  args: normalizedArgs,
+                  rawArgs,
+                  tool: toolMeta,
+                },
+              );
+
+              const permissionDecision = checkToolPermission(
+                {
+                  toolName,
+                  riskLevel: toolMeta?.riskLevel ?? "safe",
+                  args: normalizedArgs,
+                  workspaceRoot: this.config.permission?.workspaceRoot,
+                },
+                this.config.permission,
+              );
+              tracer.addStep("permission_check", {
+                toolName,
+                riskLevel: toolMeta?.riskLevel ?? "safe",
+                args: normalizedArgs,
+                decision: permissionDecision,
+              });
+
+              if (!permissionDecision.allowed) {
+                const diagnosticPath = await this.writeToolBlockedDiagnostic({
+                  toolName,
+                  rawArgs,
+                  normalizedArgs,
+                  permissionDecision,
+                });
+                tracer.addStep("diagnostic_written", {
+                  kind: "tool_blocked",
+                  toolName,
+                  path: diagnosticPath,
+                });
+                const content = await maybeOffloadContext(
+                  {
+                    content: buildToolBlockedMessage(
+                      permissionDecision,
+                      diagnosticPath,
+                    ),
+                    toolName,
+                  },
+                  this.config.contextOffload,
+                );
+                await this.runMiddleware("afterToolCall", middlewareContext, {
+                  toolName,
+                  args: normalizedArgs,
+                  rawArgs,
+                  tool: toolMeta,
+                  blocked: true,
+                  permissionDecision,
+                  diagnosticPath,
+                });
+                tracer.addStep("tool_blocked", {
+                  toolName,
+                  rawArgs,
+                  normalizedArgs,
+                  permissionDecision,
+                  diagnosticPath,
+                });
+                return {
+                  role: "tool",
+                  content,
+                };
+              }
+
+              let result: string;
+              try {
+                const toolStartedAt = nowMs();
+                result = await this.toolRegistry.execute(toolName, rawArgs);
+                tracer.addStep(
+                  "tool_result",
+                  {
+                    toolName,
+                    rawArgs,
+                    normalizedArgs,
+                    result,
+                  },
+                  elapsedMs(toolStartedAt),
+                );
+              } catch (error) {
+                const diagnosticPath = await this.writeToolExceptionDiagnostic({
+                  toolName,
+                  rawArgs,
+                  normalizedArgs,
+                  error,
+                });
+                tracer.addStep("diagnostic_written", {
+                  kind: "tool_exception",
+                  toolName,
+                  path: diagnosticPath,
+                });
+                const content = await maybeOffloadContext(
+                  {
+                    content: buildToolExceptionMessage(error, diagnosticPath),
+                    toolName,
+                  },
+                  this.config.contextOffload,
+                );
+                await this.runMiddleware("afterToolCall", middlewareContext, {
+                  toolName,
+                  args: normalizedArgs,
+                  rawArgs,
+                  tool: toolMeta,
+                  error: serializeError(error),
+                  diagnosticPath,
+                });
+                tracer.addStep("tool_result", {
+                  toolName,
+                  rawArgs,
+                  normalizedArgs,
+                  error: serializeError(error),
+                  diagnosticPath,
+                });
+                return {
+                  role: "tool",
+                  content,
+                };
+              }
+
+              await this.runMiddleware(
+                "afterToolExecution",
+                middlewareContext,
+                {
+                  toolName,
+                  args: normalizedArgs,
+                  rawArgs,
+                  result,
+                  tool: toolMeta,
+                },
+              );
+              const diagnosticPath = await this.writeToolDiagnosticIfNeeded({
+                toolName,
+                rawArgs,
+                normalizedArgs,
+                result,
+              });
+              if (diagnosticPath) {
+                tracer.addStep("diagnostic_written", {
+                  kind: "tool_result_error",
+                  toolName,
+                  path: diagnosticPath,
+                });
+              }
+              const content = await maybeOffloadContext(
+                {
+                  content: buildToolMessageContent(result, diagnosticPath),
+                  toolName,
+                },
+                this.config.contextOffload,
+              );
+              await this.runMiddleware("afterToolCall", middlewareContext, {
+                toolName,
+                args: normalizedArgs,
+                rawArgs,
+                result,
+                diagnosticPath,
+                tool: toolMeta,
+              });
+              return {
+                role: "tool",
+                content,
+              };
+            },
+          ),
+        );
+
+        this.messages.push(...toolMessages);
+
+        assistantMsg = await this.callModel(onChunk, true, ragMessages, tracer);
+        this.messages.push(assistantMsg);
+        toolCallCount++;
+      }
+
+      if (toolCallCount >= maxToolCalls) {
+        throw new Error("工具调用次数超过上限，可能存在死循环");
+      }
+
+      await this.runMiddleware("afterAgentRun", {
+        messages: this.messages,
+        tools: this.tools,
+        systemPrompt: this.config.systemPrompt,
+      });
+
+      const finalResponse = assistantMsg.content || "";
+      tracer.markSuccess(finalResponse);
+      await tracer.flush();
+      return finalResponse;
+    } catch (error) {
+      const report = await writeDiagnostic(
+        {
+          kind: "agent_run_error",
+          title: "Agent 运行失败",
+          error: serializeError(error),
+          data: truncateForDiagnostic({
+            userInput,
+            messages: this.messages,
+            contextUsage: this.getContextUsage(),
+            tools: this.toolRegistry.list().map((tool) => ({
+              name: tool.name,
+              source: tool.source,
+              riskLevel: tool.riskLevel,
+              description: tool.description,
+            })),
+          }),
+        },
+        this.config.diagnostics,
+      );
+      tracer.addStep("diagnostic_written", {
+        kind: "agent_run_error",
+        path: report?.jsonPath,
+      });
+      tracer.markFailed(serializeError(error));
+      await tracer.flush();
+      throw error;
+    }
+  }
+
+  private async writeToolDiagnosticIfNeeded(input: {
+    toolName: string;
+    rawArgs: Record<string, unknown>;
+    normalizedArgs: Record<string, unknown>;
+    result: string;
+  }): Promise<string | undefined> {
+    if (!isToolResultError(input.result)) {
+      return undefined;
     }
 
-    if (toolCallCount >= maxToolCalls) {
-      throw new Error("工具调用次数超过上限，可能存在死循环");
-    }
+    const report = await writeDiagnostic(
+      {
+        kind: "tool_call_error",
+        title: `工具调用失败：${input.toolName}`,
+        data: truncateForDiagnostic({
+          toolName: input.toolName,
+          rawArgs: input.rawArgs,
+          normalizedArgs: input.normalizedArgs,
+          result: input.result,
+          recentMessages: this.messages.slice(-8),
+        }),
+        repairPrompt: [
+          "你是当前 Agent 的自修复执行器。",
+          "工具调用失败了。请根据 toolName、rawArgs、normalizedArgs 和 result 判断原因。",
+          "优先尝试修正参数并重新调用合适工具；如果是工具 schema 或实现问题，请指出需要修改的代码文件。",
+          `失败工具：${input.toolName}`,
+        ].join("\n"),
+      },
+      this.config.diagnostics,
+    );
 
-    this.runMiddleware("afterAgentRun", {
-      messages: this.messages,
-      tools: this.tools,
-      systemPrompt: this.config.systemPrompt,
-    });
+    return report?.jsonPath;
+  }
 
-    return assistantMsg.content || "";
+  private async writeToolExceptionDiagnostic(input: {
+    toolName: string;
+    rawArgs: Record<string, unknown>;
+    normalizedArgs: Record<string, unknown>;
+    error: unknown;
+  }): Promise<string | undefined> {
+    const report = await writeDiagnostic(
+      {
+        kind: "tool_call_error",
+        title: `工具执行异常：${input.toolName}`,
+        error: serializeError(input.error),
+        data: truncateForDiagnostic({
+          toolName: input.toolName,
+          rawArgs: input.rawArgs,
+          normalizedArgs: input.normalizedArgs,
+          recentMessages: this.messages.slice(-8),
+        }),
+        repairPrompt: [
+          "你是当前 Agent 的自修复执行器。",
+          "工具执行过程中抛出了异常。请根据 toolName、rawArgs、normalizedArgs 和 error 判断原因。",
+          "优先判断是否是参数错误、工具未注册、MCP 连接问题或工具实现异常。",
+          "如果可以通过修正参数继续执行，请重新调用合适工具；如果需要改代码，请指出最小修改文件。",
+          `失败工具：${input.toolName}`,
+        ].join("\n"),
+      },
+      this.config.diagnostics,
+    );
+
+    return report?.jsonPath;
+  }
+
+  private async writeToolBlockedDiagnostic(input: {
+    toolName: string;
+    rawArgs: Record<string, unknown>;
+    normalizedArgs: Record<string, unknown>;
+    permissionDecision: PermissionDecision;
+  }): Promise<string | undefined> {
+    const report = await writeDiagnostic(
+      {
+        kind: "tool_call_error",
+        title: `工具调用被权限层阻断：${input.toolName}`,
+        data: truncateForDiagnostic({
+          toolName: input.toolName,
+          rawArgs: input.rawArgs,
+          normalizedArgs: input.normalizedArgs,
+          permissionDecision: input.permissionDecision,
+          permissionConfig: this.config.permission,
+          recentMessages: this.messages.slice(-8),
+        }),
+        repairPrompt: [
+          "你是当前 Agent 的自修复执行器。",
+          "工具调用被 Permission Layer 阻断。请根据 permissionDecision、toolName 和参数判断原因。",
+          "不要绕过安全策略。请改用更安全的工具或生成一个需要用户确认的最小操作方案。",
+          "如果是路径越界，请改为工作区内路径；如果是危险命令，请改为安全命令或向用户解释风险。",
+          `被阻断工具：${input.toolName}`,
+        ].join("\n"),
+      },
+      this.config.diagnostics,
+    );
+
+    return report?.jsonPath;
   }
 
   getMessages(): Message[] {
@@ -352,7 +774,68 @@ export class Agent {
   }
 }
 
+function buildToolMessageContent(
+  result: string,
+  diagnosticPath?: string,
+): string {
+  if (!diagnosticPath) {
+    return result;
+  }
+
+  return [
+    "[Tool execution error]",
+    `error_report_path: ${diagnosticPath}`,
+    "",
+    "The tool call failed. Use the error report to adjust arguments, choose another tool, or propose a code fix.",
+    "",
+    "raw_result:",
+    result,
+  ].join("\n");
+}
+
+function buildToolExceptionMessage(
+  error: unknown,
+  diagnosticPath?: string,
+): string {
+  const serializedError = serializeError(error);
+
+  return [
+    "[Tool execution exception]",
+    diagnosticPath ? `error_report_path: ${diagnosticPath}` : undefined,
+    "",
+    "The tool threw an exception. Use the error report to adjust arguments, choose another tool, or propose a code fix.",
+    "",
+    "error:",
+    JSON.stringify(serializedError, null, 2),
+  ]
+    .filter((line): line is string => line !== undefined)
+    .join("\n");
+}
+
+function buildToolBlockedMessage(
+  decision: PermissionDecision,
+  diagnosticPath?: string,
+): string {
+  return [
+    "[Tool blocked by permission layer]",
+    diagnosticPath ? `error_report_path: ${diagnosticPath}` : undefined,
+    `reason: ${decision.reason ?? "工具调用被权限策略阻断。"}`,
+    `severity: ${decision.severity ?? "error"}`,
+    "",
+    "Do not bypass the permission layer. Choose a safer tool/argument, keep operations inside the workspace, or ask the user for an explicit safe alternative.",
+  ]
+    .filter((line): line is string => line !== undefined)
+    .join("\n");
+}
+
 export { createTool } from "./agent/tool-call-utils.ts";
+export {
+  CompiledStateGraph,
+  END,
+  MemoryGraphCheckpointer,
+  START,
+  StateGraph,
+} from "./agent/graph.ts";
 
 export type {
   ToolParameter,
@@ -365,3 +848,17 @@ export type {
   Middleware,
   MiddlewareContext,
 };
+
+export type {
+  ConditionalRoute,
+  ConditionalRouter,
+  GraphCheckpoint,
+  GraphCheckpointer,
+  GraphEvent,
+  GraphNode,
+  GraphNodeContext,
+  GraphNodeName,
+  InvokeOptions,
+  StateReducers,
+  StateUpdate,
+} from "./agent/graph.ts";

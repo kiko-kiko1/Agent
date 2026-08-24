@@ -14,8 +14,8 @@ export const trimMessage = async (messages: Message[]) => {
     return [...messages, windowSizeMessage];
   }
 
-  let contextMessages = nonSystemMessages.slice(-maxMessages);
-  let summaryMessages = nonSystemMessages.slice(0, maxMessages);
+  const contextMessages = nonSystemMessages.slice(-maxMessages);
+  const summaryMessages = nonSystemMessages.slice(0, -maxMessages);
   const summaryText = await callSummaryMessagesModel(summaryMessages);
   const summaryMessage = {
     role: "system" as const,
@@ -33,13 +33,7 @@ export const trimMessage = async (messages: Message[]) => {
 async function callSummaryMessagesModel(
   summaryMessages: Message[],
 ): Promise<string> {
-  const summaryText = summaryMessages
-    .map((msg) =>
-      msg.role + "：" + typeof msg.content === "string"
-        ? msg.content
-        : JSON.stringify(msg.content),
-    )
-    .join("\n");
+  const summaryText = summaryMessages.map(formatMessageForSummary).join("\n");
 
   const res = await fetch("http://localhost:11434/api/chat", {
     method: "POST",
@@ -57,4 +51,11 @@ async function callSummaryMessagesModel(
   });
   const data = await res.json();
   return data.message.content || "摘要生成失败";
+}
+
+function formatMessageForSummary(msg: Message): string {
+  const content =
+    typeof msg.content === "string" ? msg.content : JSON.stringify(msg.content);
+
+  return `${msg.role}：${content}`;
 }

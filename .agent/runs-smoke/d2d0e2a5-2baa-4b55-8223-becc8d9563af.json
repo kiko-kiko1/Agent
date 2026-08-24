@@ -1,0 +1,33 @@
+{
+  "runId": "d2d0e2a5-2baa-4b55-8223-becc8d9563af",
+  "input": "smoke",
+  "startedAt": "2026-08-07T10:25:24.854Z",
+  "status": "success",
+  "steps": [
+    {
+      "stepId": "23b37d00-8849-4a16-998b-1a6063aa1cc9",
+      "type": "run_start",
+      "timestamp": "2026-08-07T10:25:24.855Z",
+      "data": {
+        "input": "smoke"
+      }
+    },
+    {
+      "stepId": "aae79f22-6afe-40a7-aca9-248fe5b3e72c",
+      "type": "model_call",
+      "timestamp": "2026-08-07T10:25:24.855Z",
+      "data": {
+        "ok": true
+      }
+    },
+    {
+      "stepId": "10219fd9-fabc-4f06-a9d5-2703dedba540",
+      "type": "final_response",
+      "timestamp": "2026-08-07T10:25:24.855Z",
+      "data": {
+        "finalResponse": "done"
+      }
+    }
+  ],
+  "endedAt": "2026-08-07T10:25:24.855Z"
+}

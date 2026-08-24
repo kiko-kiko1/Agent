@@ -17,8 +17,7 @@ export const readFileTool: Tool = createTool(
   },
   async (res) => {
     const { file_path } = res;
-    console.log("要读的文件地址file_path:", res, file_path);
-    try {
+      try {
       const filePath = String(file_path);
       const resolvedPath = path.resolve(filePath);
       const content = await fs.readFile(resolvedPath, "utf-8");
@@ -31,7 +30,7 @@ export const readFileTool: Tool = createTool(
 
 export const writeFileTool: Tool = createTool(
   "write_file",
-  "写入文件",
+  "写入文件。默认覆盖写入；当 mode 为 append 时追加到文件末尾。",
   {
     file_path: {
       type: "string",
@@ -41,11 +40,24 @@ export const writeFileTool: Tool = createTool(
       type: "string",
       description: "要写入的文件内容",
     },
+    mode: {
+      type: "string",
+      enum: ["overwrite", "append"],
+      optional: true,
+      description: "写入模式。overwrite 覆盖写入，append 追加到文件末尾。默认 overwrite。",
+    },
   },
-  async ({ file_path, content }) => {
+  async ({ file_path, content, mode }) => {
     try {
       const filePath = String(file_path);
       const resolvedPath = path.resolve(filePath);
+      const writeMode = mode === "append" ? "append" : "overwrite";
+
+      if (writeMode === "append") {
+        await fs.appendFile(resolvedPath, String(content), "utf-8");
+        return `文件追加成功: ${resolvedPath}`;
+      }
+
       await fs.writeFile(resolvedPath, String(content), "utf-8");
       return `文件写入成功: ${resolvedPath}`;
     } catch (error) {

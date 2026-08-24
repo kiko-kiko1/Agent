@@ -8,5 +8,6 @@
     "types": ["node"],
     "allowImportingTsExtensions": true,
     "noEmit": true
-  }
+  },
+  "exclude": ["node_modules", "dist", "output", ".agent"]
 }

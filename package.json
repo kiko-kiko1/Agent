@@ -6,7 +6,8 @@
   "scripts": {
     "repl": "tsx src/repl.ts",
     "run": "tsx src/run.ts",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "echo \"Error: no test specified\" && exit 1",
+    "review:context": "tsx src/review/build-review-packet.ts"
   },
   "keywords": [],
   "author": "",

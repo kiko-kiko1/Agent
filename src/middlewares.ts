@@ -15,7 +15,6 @@ export const loggerMiddleware: Middleware = {
     );
   },
   afterAgentRun: async (context, params) => {
-    console.log("afterAgentRun", context, params);
     await fs.writeFile(
       "agent.log",
       "afterAgentRun: " + JSON.stringify(context, null, 2),
@@ -31,9 +30,13 @@ export const approveMiddleware: Middleware = {
   beforeToolCall: async (context, params) => {
     const confirm = await askUser(`确认调用工具 ${params?.toolName} 吗？`);
     if (confirm.toLowerCase() !== "y") {
-      console.log("用户取消调用");
+      await fs.writeFile("agent.log", `用户取消调用工具：${params?.toolName}\n`, {
+        flag: "a",
+      });
     } else {
-      console.log("用户确认调用");
+      await fs.writeFile("agent.log", `用户确认调用工具：${params?.toolName}\n`, {
+        flag: "a",
+      });
     }
   },
 };

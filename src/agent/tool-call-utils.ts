@@ -101,7 +101,15 @@ export function createTool(
   parameters: Record<string, ToolParameter>,
   execute: (args: Record<string, unknown>) => Promise<string> | string,
 ): Tool {
-  const required = Object.keys(parameters);
+  const required = Object.entries(parameters)
+    .filter(([, parameter]) => !parameter.optional)
+    .map(([key]) => key);
+  const properties = Object.fromEntries(
+    Object.entries(parameters).map(([key, parameter]) => {
+      const { optional: _optional, ...schema } = parameter;
+      return [key, schema];
+    }),
+  );
 
   return {
     definition: {
@@ -111,7 +119,7 @@ export function createTool(
         description,
         parameters: {
           type: "object",
-          properties: parameters,
+          properties,
           required,
         },
       },

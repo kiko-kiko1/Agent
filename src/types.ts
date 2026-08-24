@@ -2,6 +2,7 @@ export interface ToolParameter {
   type: string;
   description?: string;
   enum?: string[];
+  optional?: boolean;
 }
 
 export interface ToolDefinition {

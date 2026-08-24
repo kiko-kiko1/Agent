@@ -276,11 +276,19 @@ server.tool(
   "list_files",
   "列出指定目录下的文件",
   {
-    dir_path: z.string().describe("要列出的目录路径"),
+    dir_path: z
+      .string()
+      .optional()
+      .describe("要列出的目录路径。未提供时默认当前目录。"),
+    directory: z
+      .string()
+      .optional()
+      .describe("dir_path 的兼容别名。未提供 dir_path 时使用。"),
   },
-  async ({ dir_path }) => {
+  async ({ dir_path, directory }) => {
     try {
-      const files = fs.readdirSync(path.resolve(dir_path));
+      const targetDir = dir_path ?? directory ?? ".";
+      const files = fs.readdirSync(path.resolve(targetDir));
       return {
         content: [{ type: "text", text: files.join("\n") }],
       };
@@ -631,4 +639,6 @@ server.tool(
 // ── 启动 ──────────────────────────────────────────────────────
 const transport = new StdioServerTransport();
 await server.connect(transport);
-console.error("MCP Server 已启动（stdio）");
+if (process.env.AGENT_DEBUG === "1") {
+  console.error("MCP Server 已启动（stdio）");
+}
