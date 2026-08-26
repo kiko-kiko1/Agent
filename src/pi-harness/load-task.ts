@@ -9,7 +9,10 @@ export async function loadPiHarnessTask(path: string): Promise<PiHarnessTask> {
   return validatePiHarnessTask(value, absPath);
 }
 
-function validatePiHarnessTask(value: unknown, source: string): PiHarnessTask {
+export function validatePiHarnessTask(
+  value: unknown,
+  source: string,
+): PiHarnessTask {
   if (!isRecord(value)) {
     throw new Error(`PI task must be a JSON object: ${source}`);
   }

@@ -8,6 +8,8 @@ const execFileAsync = promisify(execFile);
 
 export interface ReviewContextOptions {
   rootDir?: string;
+  baseRef?: string;
+  headRef?: string;
   includeRuntimeEvidence?: boolean;
   maxChars?: number;
   outputPath?: string;
@@ -28,6 +30,8 @@ export interface RuntimeEvidence {
 export interface ReviewPacket {
   generatedAt: string;
   rootDir: string;
+  baseRef?: string;
+  headRef?: string;
   changedFiles: string[];
   diffStat: string;
   diff: string;
@@ -147,14 +151,37 @@ export async function buildReviewPacket(
   const rootDir = resolve(options.rootDir ?? process.cwd());
   const includeRuntimeEvidence = options.includeRuntimeEvidence ?? true;
   const maxChars = options.maxChars ?? DEFAULT_MAX_CHARS;
+  const baseRef = options.baseRef ?? (await detectBaseRef(rootDir));
+  const headRef = options.headRef ?? "HEAD";
 
-  const [statusShort, diffStat, rawDiff] = await Promise.all([
+  const [statusShort, workingDiffStat, workingDiff, branchNameStatus, branchDiffStat, branchDiff] = await Promise.all([
     runGit(rootDir, ["status", "--short", "--untracked-files=all"]),
-    runGit(rootDir, ["diff", "--stat"]),
+    runGit(rootDir, ["diff", "--stat", "--", ".", ":(exclude).agent"]),
     runGit(rootDir, ["diff", "--unified=40", "--", ".", ":(exclude).agent"]),
+    baseRef
+      ? runGit(rootDir, ["diff", "--name-status", `${baseRef}...${headRef}`, "--", ".", ":(exclude).agent"])
+      : Promise.resolve(""),
+    baseRef
+      ? runGit(rootDir, ["diff", "--stat", `${baseRef}...${headRef}`, "--", ".", ":(exclude).agent"])
+      : Promise.resolve(""),
+    baseRef
+      ? runGit(rootDir, ["diff", "--unified=40", `${baseRef}...${headRef}`, "--", ".", ":(exclude).agent"])
+      : Promise.resolve(""),
   ]);
 
-  const changedFiles = parseChangedFiles(statusShort);
+  const changedFiles = [
+    ...new Set([
+      ...parseNameStatusFiles(branchNameStatus),
+      ...parseChangedFiles(statusShort),
+    ]),
+  ].sort();
+  const diffStat = [branchDiffStat.trim(), workingDiffStat.trim()]
+    .filter(Boolean)
+    .join("\n\n")
+    || "无 git diff stat。";
+  const rawDiff = [branchDiff.trim(), workingDiff.trim()]
+    .filter(Boolean)
+    .join("\n\n");
   const diff = truncate(rawDiff, DIFF_MAX_CHARS).text;
   const relatedSpecs = selectRelatedFileSpecs(changedFiles);
   const relatedFiles = await readRelatedFiles(rootDir, relatedSpecs);
@@ -165,8 +192,10 @@ export async function buildReviewPacket(
   const packetWithoutMarkdown = {
     generatedAt: new Date().toISOString(),
     rootDir,
+    baseRef,
+    headRef,
     changedFiles,
-    diffStat: diffStat.trim() || "无 git diff stat。",
+    diffStat,
     diff: diff || "无 git diff。注意：未跟踪文件内容会通过 Related Files 收集。",
     relatedFiles,
     runtimeEvidence,
@@ -298,6 +327,35 @@ function parseChangedFiles(statusShort: string): string[] {
   return [...files].sort();
 }
 
+function parseNameStatusFiles(output: string): string[] {
+  const files = new Set<string>();
+
+  for (const line of output.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+
+    const parts = line.trim().split(/\s+/);
+    const file = parts.at(-1);
+    if (file && !file.startsWith(".agent/")) {
+      files.add(file);
+    }
+  }
+
+  return [...files];
+}
+
+async function detectBaseRef(rootDir: string): Promise<string | undefined> {
+  const candidates = ["origin/main", "main", "origin/master", "master"];
+
+  for (const candidate of candidates) {
+    const result = await runGit(rootDir, ["rev-parse", "--verify", candidate]);
+    if (!result.includes("fatal:") && result.trim()) {
+      return candidate;
+    }
+  }
+
+  return undefined;
+}
+
 function matchesAny(path: string, patterns: Array<string | RegExp>): boolean {
   return patterns.some((pattern) => {
     if (typeof pattern === "string") return path === pattern;
@@ -337,6 +395,9 @@ function renderReviewPacketMarkdown(
   lines.push("# Code Review Packet", "");
   lines.push(`- Generated At: \`${packet.generatedAt}\``);
   lines.push(`- Root Dir: \`${packet.rootDir}\``);
+  if (packet.baseRef || packet.headRef) {
+    lines.push(`- Diff Range: \`${packet.baseRef ?? "working-tree"}...${packet.headRef ?? "HEAD"}\``);
+  }
   lines.push("");
 
   lines.push("## Changed Files", "");

@@ -8,6 +8,7 @@
     "run": "tsx src/run.ts",
     "typecheck": "tsc --noEmit",
     "pi:harness": "tsx src/pi-harness/cli.ts",
+    "api": "tsx src/pi-harness/server.ts",
     "test": "echo \"Error: no test specified\" && exit 1",
     "review:context": "tsx src/review/build-review-packet.ts"
   },

@@ -144,6 +144,8 @@ export function inferToolRiskLevel(name: string): ToolRiskLevel {
   if (
     normalizedName.includes("bash") ||
     normalizedName.includes("exec") ||
+    normalizedName === "delegate" ||
+    normalizedName === "send_agent_task" ||
     normalizedName.startsWith("analysis_run_") ||
     normalizedName.includes("run_tests") ||
     normalizedName.includes("run_lint") ||

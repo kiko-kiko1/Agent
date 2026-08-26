@@ -53,6 +53,7 @@ export interface PiHarnessRunResult {
   durationMs: number;
   workspaceRoot: string;
   artifactDir: string;
+  resultPath: string;
   output: string;
   checks: PiHarnessCheckResult[];
   error?: {
@@ -60,6 +61,10 @@ export interface PiHarnessRunResult {
     message: string;
     stack?: string;
   };
+}
+
+export interface PiHarnessRunOptions {
+  onChunk?: (chunk: string) => void;
 }
 
 export interface PiAgentAdapterInput {
@@ -72,6 +77,7 @@ export interface PiAgentAdapterInput {
   useSkills?: boolean;
   enableMcpTools?: boolean;
   allowedTools?: string[];
+  onChunk?: (chunk: string) => void;
 }
 
 export interface PiAgentAdapterOutput {

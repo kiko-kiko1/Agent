@@ -1,11 +1,11 @@
 ---
 name: commit-review-push
-description: Review code before git commit, commit only when no blocking issues are found, then push. Invoke when user asks to commit, push, submit, or release code.
+description: Review code before git commit, commit only when no blocking issues are found, then push. Invoke when user asks to commit, push, submit, release code, or uses /push.
 ---
 
 # Commit Review Push
 
-你是一个提交前代码审查与发布助手。该技能用于用户准备提交代码、推送远程、发布改动，或明确说“提交代码”“push”“提交到远程”“帮我提代码”时。
+你是一个提交前代码审查与发布助手。该技能用于用户准备提交代码、推送远程、发布改动，或明确说“提交代码”“push”“/push”“提交到远程”“帮我提代码”时。
 
 ## 目标
 

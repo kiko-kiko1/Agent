@@ -6,11 +6,13 @@ import { runPiHarnessChecks } from "./evaluators.ts";
 import type {
   PiHarnessCheckResult,
   PiHarnessRunResult,
+  PiHarnessRunOptions,
   PiHarnessTask,
 } from "./types.ts";
 
 export async function runPiHarnessTask(
   task: PiHarnessTask,
+  options: PiHarnessRunOptions = {},
 ): Promise<PiHarnessRunResult> {
   const startedAtMs = Date.now();
   const startedAt = new Date(startedAtMs).toISOString();
@@ -20,6 +22,7 @@ export async function runPiHarnessTask(
     .replace("T", "_")
     .replace("Z", "")}`;
   const artifactDir = resolve(workspaceRoot, ".agent/pi-harness/runs", runId);
+  const resultPath = `${artifactDir}/result.md`;
 
   await mkdir(artifactDir, { recursive: true });
   await writeJson(`${artifactDir}/task.json`, task);
@@ -43,6 +46,7 @@ export async function runPiHarnessTask(
         useSkills: task.useSkills,
         enableMcpTools: task.enableMcpTools,
         allowedTools: task.allowedTools,
+        onChunk: options.onChunk,
       }),
       task.timeoutMs,
       `PI harness task timed out after ${task.timeoutMs}ms`,
@@ -50,8 +54,12 @@ export async function runPiHarnessTask(
 
     output = adapterOutput.output;
     await writeFile(`${artifactDir}/output.md`, output, "utf-8");
+    await writeFile(resultPath, output, "utf-8");
     await writeJson(`${artifactDir}/messages.json`, adapterOutput.messages);
-    await writeJson(`${artifactDir}/context-usage.json`, adapterOutput.contextUsage);
+    await writeJson(
+      `${artifactDir}/context-usage.json`,
+      adapterOutput.contextUsage,
+    );
 
     checks = await runPiHarnessChecks({
       checks: task.checks ?? [],
@@ -67,6 +75,7 @@ export async function runPiHarnessTask(
     error = serializeError(caught);
     output = error.message;
     await writeFile(`${artifactDir}/output.md`, output, "utf-8");
+    await writeFile(resultPath, output, "utf-8");
   } finally {
     process.chdir(previousCwd);
   }
@@ -82,13 +91,17 @@ export async function runPiHarnessTask(
     durationMs: endedAtMs - startedAtMs,
     workspaceRoot,
     artifactDir,
+    resultPath,
     output,
     checks,
     error,
   };
 
   await writeJson(`${artifactDir}/result.json`, result);
-  await writeJson(resolve(workspaceRoot, ".agent/pi-harness/latest-run.json"), result);
+  await writeJson(
+    resolve(workspaceRoot, ".agent/pi-harness/latest-run.json"),
+    result,
+  );
 
   return result;
 }
@@ -118,5 +131,7 @@ async function writeJson(path: string, value: unknown): Promise<void> {
 }
 
 function sanitizePathSegment(value: string): string {
-  return value.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "task";
+  return (
+    value.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "task"
+  );
 }

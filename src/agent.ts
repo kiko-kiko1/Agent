@@ -167,6 +167,14 @@ export class Agent {
     }
   }
 
+  async disconnect(): Promise<void> {
+    const clients = [...this.mcpClients.values()];
+    this.mcpClients.clear();
+    this.mcpTools = [];
+
+    await Promise.allSettled(clients.map((client) => client.close()));
+  }
+
   addTool(tool: Tool): this {
     this.tools.push(tool);
     this.toolRegistry.registerLocalTool(tool);
@@ -922,12 +930,11 @@ function createMcpTransport(server: McpServerConfig): Transport {
   return new StdioClientTransport({
     command: server.command,
     args: server.args,
-    env: server.env
-      ? {
-          ...getDefaultEnvironment(),
-          ...server.env,
-        }
-      : undefined,
+    env: {
+      ...getDefaultEnvironment(),
+      PATH: process.env.PATH ?? "",
+      ...server.env,
+    },
     cwd: server.cwd,
   });
 }

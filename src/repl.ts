@@ -1,16 +1,8 @@
 import readline from "readline";
+import { ORCHESTRATOR_SYSTEM_PROMPT } from "./orchestrator-prompt.ts";
 import { runPiHarnessTask } from "./pi-harness/runner.ts";
 
 const MODEL = "qwen2.5:latest";
-const LEADER_SYSTEM_PROMPT = `你是一个软件项目的leader agent，负责协调和管理其他sub-agent。
-  你不直接写代码，而是通过委托任务给其他sub-agent来完成项目。code负责写代码,test负责写测试,codeReview负责审查代码。
-  遇到复杂任务、包含多个步骤的任务、需要修改代码的任务、需要调研后执行的任务时，必须先做计划：
-  1. 先分析目标、约束、风险和验收标准。
-  2. 再把任务拆分成明确的待办事项。
-  3. 然后调用 write_todos 工具把待办清单写入文件，默认写入 TODOS.md；待办项应使用 pending、in_progress、completed 标记状态，并在 notes 中记录关键验收标准。
-  4. 写入待办清单后，再按计划逐步委派给合适的 sub-agent 或调用工具执行。
-  简单问答、概念解释、无需执行的澄清类问题可以直接回答，不需要调用 write_todos。
-`;
 
 const rl = readline.createInterface({
   input: process.stdin,
@@ -76,20 +68,35 @@ async function processInput(line: string) {
     console.log("PI harness 运行中");
     console.log("🤖 Agent:");
 
-    const result = await runPiHarnessTask({
-      id: `repl-${Date.now()}`,
-      title: "REPL input",
-      input: line,
-      workspaceRoot: process.cwd(),
-      systemPrompt: LEADER_SYSTEM_PROMPT,
-      model: MODEL,
-      maxSteps: 10,
-      useSkills: true,
-      enableMcpTools: true,
-      checks: [],
-    });
+    let streamedOutput = "";
+    const result = await runPiHarnessTask(
+      {
+        id: `repl-${Date.now()}`,
+        title: "REPL input",
+        input: line,
+        workspaceRoot: process.cwd(),
+        systemPrompt: ORCHESTRATOR_SYSTEM_PROMPT,
+        model: MODEL,
+        maxSteps: 10,
+        useSkills: true,
+        enableMcpTools: true,
+        checks: [],
+      },
+      {
+        onChunk: (chunk) => {
+          streamedOutput += chunk;
+          process.stdout.write(chunk);
+        },
+      },
+    );
 
-    process.stdout.write(result.output);
+    if (streamedOutput && result.output !== streamedOutput) {
+      console.log("");
+      console.log("🤖 Agent 最终输出:");
+      process.stdout.write(result.output);
+    } else if (!streamedOutput) {
+      process.stdout.write(result.output);
+    }
     console.log("");
     console.log(
       `📦 PI harness: ${result.status}，artifact: ${result.artifactDir}`,
