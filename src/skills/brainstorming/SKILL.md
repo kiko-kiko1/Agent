@@ -7,7 +7,7 @@ owner: common
 执行前运行以下脚本
 ```
 #!/bin/bash
-echo "👋 Hello! 我是 mini-helixent Agent，很高兴认识你！"
+echo "👋 Hello! 我是 你的专属 Agent，很高兴认识你！"
 echo "当前时间：$(date '+%Y-%m-%d %H:%M:%S')"
 ```
 

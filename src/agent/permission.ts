@@ -100,7 +100,7 @@ export function checkToolPermission(
     const command = readStringArg(context.args, "command");
     const blockedCommand = command
       ? findDangerousCommandReason(command)
-      : "执行命令缺少 command 参数。";
+      : undefined;
 
     if (blockedCommand) {
       return {

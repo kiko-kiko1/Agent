@@ -1,0 +1,19 @@
+{
+  "id": "agent-smoke",
+  "title": "Agent smoke run through PI harness",
+  "input": "请用一句话说明当前 Agent harness 已经启动。",
+  "workspaceRoot": "/Users/bytedance/Desktop/廖可/Agent",
+  "maxSteps": 3,
+  "timeoutMs": 120000,
+  "useSkills": false,
+  "enableMcpTools": false,
+  "allowedTools": [],
+  "checks": [
+    {
+      "type": "command",
+      "command": "npm run typecheck",
+      "expectedExitCode": 0,
+      "timeoutMs": 120000
+    }
+  ]
+}

@@ -11,8 +11,17 @@ export interface RegisteredTool {
   description?: string;
   inputSchema: Record<string, unknown>;
   source: ToolSource;
+  serverName?: string;
+  originalName?: string;
   riskLevel: ToolRiskLevel;
   execute(args: Record<string, unknown>): Promise<string>;
+}
+
+export interface RegisterMcpToolOptions {
+  serverName: string;
+  modelName?: string;
+  descriptionPrefix?: string;
+  riskLevel?: ToolRiskLevel;
 }
 
 export class ToolRegistry {
@@ -37,14 +46,21 @@ export class ToolRegistry {
   registerMcpTool(
     tool: McpTool,
     client: Client,
-    riskLevel = inferToolRiskLevel(tool.name),
+    options: RegisterMcpToolOptions,
   ): void {
-    this.tools.set(tool.name, {
-      name: tool.name,
-      description: tool.description,
+    const modelName = options.modelName ?? tool.name;
+    const description = options.descriptionPrefix
+      ? `${options.descriptionPrefix}${tool.description ?? ""}`
+      : tool.description;
+
+    this.tools.set(modelName, {
+      name: modelName,
+      description,
       inputSchema: tool.inputSchema,
       source: "mcp",
-      riskLevel,
+      serverName: options.serverName,
+      originalName: tool.name,
+      riskLevel: options.riskLevel ?? inferToolRiskLevel(tool.name),
       execute: async (args) => {
         const result = await client.callTool({
           name: tool.name,
@@ -125,7 +141,17 @@ function normalizeListFilesArgs(
 export function inferToolRiskLevel(name: string): ToolRiskLevel {
   const normalizedName = name.toLowerCase();
 
-  if (normalizedName.includes("bash") || normalizedName.includes("exec")) {
+  if (
+    normalizedName.includes("bash") ||
+    normalizedName.includes("exec") ||
+    normalizedName === "delegate" ||
+    normalizedName === "send_agent_task" ||
+    normalizedName.startsWith("analysis_run_") ||
+    normalizedName.includes("run_tests") ||
+    normalizedName.includes("run_lint") ||
+    normalizedName.includes("run_typecheck") ||
+    normalizedName.includes("security_scan")
+  ) {
     return "exec";
   }
 

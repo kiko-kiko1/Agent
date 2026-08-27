@@ -9,6 +9,7 @@ import { exec } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
 import { promisify } from "util";
+import { registerCodeReviewTools } from "./code-review-tools.ts";
 
 // MCP 返回的工具描述
 export interface McpTool {
@@ -635,6 +636,8 @@ server.tool(
     }
   },
 );
+
+registerCodeReviewTools(server);
 
 // ── 启动 ──────────────────────────────────────────────────────
 const transport = new StdioServerTransport();

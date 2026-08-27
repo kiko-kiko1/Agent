@@ -17,14 +17,43 @@ function parseFrontmatter(content: string): Record<string, string> {
     const idx = line.indexOf(":");
     if (idx === -1) continue;
     const key = line.slice(0, idx).trim();
-    const value = line.slice(idx + 1).trim();
+    const value = normalizeFrontmatterValue(line.slice(idx + 1).trim());
     result[key] = value;
   }
   return result;
 }
 
+function normalizeFrontmatterValue(value: string): string {
+  const quoted = value.match(/^["']([\s\S]*)["']$/);
+  return quoted ? quoted[1] : value;
+}
+
 export function loadSkillMeta(
-  skillsDir = resolve(process.cwd(), "src", "skills"),
+  skillsDir?: string | string[],
+): SkillMeta[] {
+  const dirs =
+    skillsDir === undefined
+      ? [
+          resolve(process.cwd(), "src", "skills"),
+          resolve(process.cwd(), ".trae", "skills"),
+        ]
+      : Array.isArray(skillsDir)
+        ? skillsDir
+        : [skillsDir];
+  const skillsByName = new Map<string, SkillMeta>();
+
+  for (const dir of dirs) {
+    for (const skill of loadSkillMetaFromDir(dir, skillsDir !== undefined)) {
+      skillsByName.set(skill.name, skill);
+    }
+  }
+
+  return [...skillsByName.values()];
+}
+
+function loadSkillMetaFromDir(
+  skillsDir: string,
+  warnOnMissing: boolean,
 ): SkillMeta[] {
   const dir = resolve(skillsDir);
   const skills: SkillMeta[] = [];
@@ -33,7 +62,9 @@ export function loadSkillMeta(
   try {
     entries = readdirSync(dir);
   } catch {
-    console.warn(`[SkillLoader] 目录不存在：${dir}`);
+    if (warnOnMissing) {
+      console.warn(`[SkillLoader] 目录不存在：${dir}`);
+    }
     return [];
   }
   for (const entry of entries) {

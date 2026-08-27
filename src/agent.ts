@@ -15,15 +15,18 @@ import {
   createContextUsageSnapshot,
   getContextUsage,
 } from "./context-usage.ts";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio";
+import {
+  getDefaultEnvironment,
+  StdioClientTransport,
+} from "@modelcontextprotocol/sdk/client/stdio";
+import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp";
 import { Client } from "@modelcontextprotocol/sdk/client";
-import { McpTool } from "./mcp/mcp-server.ts";
+import type { Transport } from "@modelcontextprotocol/sdk/shared/transport";
+import type { McpTool } from "./mcp/mcp-server.ts";
 import type { SkillMeta } from "./agent/skill-loader.ts";
 import { readOllamaStream } from "./agent/ollama-stream.ts";
-import {
-  normalizeToolArguments,
-  stringifyToolResult,
-} from "./agent/tool-call-utils.ts";
+import { normalizeToolArguments } from "./agent/tool-call-utils.ts";
 import { maybeOffloadContext } from "./agent/context-offload.ts";
 import type { ContextOffloadConfig } from "./agent/context-offload.ts";
 import { buildRagPrompt } from "./agent/rag.ts";
@@ -44,6 +47,37 @@ import type {
 import { AgentTracer, elapsedMs, nowMs } from "./agent/tracing.ts";
 import type { TracingConfig } from "./agent/tracing.ts";
 
+interface BaseMcpServerConfig {
+  name: string;
+  enabled?: boolean;
+  toolNamePrefix?: string;
+}
+
+export interface StdioMcpServerConfig extends BaseMcpServerConfig {
+  transport?: "stdio";
+  command: string;
+  args?: string[];
+  env?: Record<string, string>;
+  cwd?: string;
+}
+
+export interface HttpMcpServerConfig extends BaseMcpServerConfig {
+  transport: "streamable-http";
+  url: string;
+  headers?: Record<string, string>;
+}
+
+export interface SseMcpServerConfig extends BaseMcpServerConfig {
+  transport: "sse";
+  url: string;
+  headers?: Record<string, string>;
+}
+
+export type McpServerConfig =
+  | StdioMcpServerConfig
+  | HttpMcpServerConfig
+  | SseMcpServerConfig;
+
 export interface AgentConfig {
   model?: string;
   baseUrl?: string;
@@ -53,6 +87,7 @@ export interface AgentConfig {
   tools?: Tool[];
   maxSteps?: number;
   enableMcpTools?: boolean;
+  mcpServers?: McpServerConfig[];
   skills?: SkillMeta[];
   contextOffload?: ContextOffloadConfig;
   rag?: RagConfig;
@@ -65,7 +100,7 @@ export class Agent {
   private messages: Message[] = [];
   private tools: Tool[] = [];
   private config: AgentConfig;
-  private mcpClient: Client;
+  private mcpClients = new Map<string, Client>();
   private mcpTools: McpTool[] = [];
   private lastContextUsageSnapshot?: ContextUsageSnapshot;
   private loadedSkillNames = new Set<string>();
@@ -88,7 +123,6 @@ export class Agent {
       tracing: {},
       ...config,
     };
-    this.mcpClient = new Client({ name: "mini-helixent", version: "1.0.0" });
     if (this.config.systemPrompt) {
       this.setSystemPrompt(this.config.systemPrompt);
     }
@@ -102,19 +136,43 @@ export class Agent {
       return;
     }
 
-    // 连接mcp server
-    const transport = new StdioClientTransport({
-      command: "npx",
-      args: ["tsx", "src/mcp/mcp-server.ts"],
-    });
+    const servers = this.config.mcpServers ?? getDefaultMcpServers();
 
-    await this.mcpClient.connect(transport);
+    for (const server of servers) {
+      if (server.enabled === false) {
+        continue;
+      }
 
-    const { tools } = await this.mcpClient.listTools();
-    this.mcpTools = tools as McpTool[];
-    this.mcpTools.forEach((tool) =>
-      this.toolRegistry.registerMcpTool(tool, this.mcpClient),
-    );
+      const client = new Client({
+        name: `mini-helixent-${server.name}`,
+        version: "1.0.0",
+      });
+      const transport = createMcpTransport(server);
+
+      await client.connect(transport);
+
+      const { tools } = await client.listTools();
+      this.mcpClients.set(server.name, client);
+      this.mcpTools.push(...(tools as McpTool[]));
+
+      for (const tool of tools as McpTool[]) {
+        const modelName = buildMcpModelToolName(server, tool.name);
+        this.toolRegistry.registerMcpTool(tool, client, {
+          serverName: server.name,
+          modelName,
+          descriptionPrefix:
+            modelName === tool.name ? undefined : `[${server.name}] `,
+        });
+      }
+    }
+  }
+
+  async disconnect(): Promise<void> {
+    const clients = [...this.mcpClients.values()];
+    this.mcpClients.clear();
+    this.mcpTools = [];
+
+    await Promise.allSettled(clients.map((client) => client.close()));
   }
 
   addTool(tool: Tool): this {
@@ -757,8 +815,12 @@ export class Agent {
     name: string,
     args: Record<string, unknown>,
   ): Promise<string> {
-    const result = await this.mcpClient.callTool({ name, arguments: args });
-    return stringifyToolResult(result);
+    const tool = this.toolRegistry.get(name);
+    if (!tool || tool.source !== "mcp") {
+      throw new Error(`MCP 工具不存在：${name}`);
+    }
+
+    return tool.execute(args);
   }
 
   clearMessages(): this {
@@ -772,6 +834,137 @@ export class Agent {
     this.loadedSkillNames.clear();
     return this;
   }
+}
+
+function getDefaultMcpServers(): McpServerConfig[] {
+  const servers: McpServerConfig[] = [
+    {
+      name: "local",
+      command: "npx",
+      args: ["tsx", "src/mcp/mcp-server.ts"],
+    },
+  ];
+
+  if (process.env.AGENT_ENABLE_LARK_MCP === "1") {
+    const larkMcpUrl = process.env.LARK_MCP_URL;
+    if (larkMcpUrl) {
+      servers.push({
+        name: "lark",
+        transport: "streamable-http",
+        url: larkMcpUrl,
+        headers: process.env.LARK_MCP_TOKEN
+          ? {
+              Authorization: `Bearer ${process.env.LARK_MCP_TOKEN}`,
+            }
+          : undefined,
+        toolNamePrefix: process.env.LARK_MCP_TOOL_PREFIX ?? "lark",
+      });
+      return servers;
+    }
+
+    const larkMcpCommand = process.env.LARK_MCP_COMMAND ?? "npx";
+    const larkMcpArgs = parseArgsEnv(process.env.LARK_MCP_ARGS);
+    const larkMcpAppId = process.env.LARK_MCP_APP_ID;
+    const larkMcpAppSecret = process.env.LARK_MCP_APP_SECRET;
+
+    if (!larkMcpArgs && (!larkMcpAppId || !larkMcpAppSecret)) {
+      throw new Error(
+        "AGENT_ENABLE_LARK_MCP=1 时必须设置 LARK_MCP_URL，或设置 LARK_MCP_ARGS，或同时设置 LARK_MCP_APP_ID/LARK_MCP_APP_SECRET。",
+      );
+    }
+
+    servers.push({
+      name: "lark",
+      command: larkMcpCommand,
+      args: larkMcpArgs ?? [
+        "-y",
+        "@larksuiteoapi/lark-mcp",
+        "mcp",
+        "-a",
+        larkMcpAppId!,
+        "-s",
+        larkMcpAppSecret!,
+        ...(process.env.LARK_MCP_OAUTH === "1"
+          ? ["--oauth", "--token-mode", "user_access_token"]
+          : []),
+      ],
+      toolNamePrefix: process.env.LARK_MCP_TOOL_PREFIX ?? "lark",
+    });
+  }
+
+  return servers;
+}
+
+function buildMcpModelToolName(
+  server: McpServerConfig,
+  toolName: string,
+): string {
+  if (!server.toolNamePrefix) {
+    return sanitizeToolName(toolName);
+  }
+
+  return sanitizeToolName(`${server.toolNamePrefix}__${toolName}`);
+}
+
+function createMcpTransport(server: McpServerConfig): Transport {
+  if (server.transport === "streamable-http") {
+    return new StreamableHTTPClientTransport(new URL(server.url), {
+      requestInit: server.headers
+        ? {
+            headers: server.headers,
+          }
+        : undefined,
+    });
+  }
+
+  if (server.transport === "sse") {
+    return new SSEClientTransport(new URL(server.url), {
+      requestInit: server.headers
+        ? {
+            headers: server.headers,
+          }
+        : undefined,
+    });
+  }
+
+  return new StdioClientTransport({
+    command: server.command,
+    args: server.args,
+    env: {
+      ...getDefaultEnvironment(),
+      PATH: process.env.PATH ?? "",
+      ...server.env,
+    },
+    cwd: server.cwd,
+  });
+}
+
+function sanitizeToolName(name: string): string {
+  return name.replace(/[^a-zA-Z0-9_-]/g, "_");
+}
+
+function parseArgsEnv(value: string | undefined): string[] | undefined {
+  if (!value) {
+    return undefined;
+  }
+
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+
+  if (trimmed.startsWith("[")) {
+    const parsed = JSON.parse(trimmed);
+    if (
+      !Array.isArray(parsed) ||
+      !parsed.every((item) => typeof item === "string")
+    ) {
+      throw new Error("LARK_MCP_ARGS 必须是字符串数组 JSON 或空格分隔字符串");
+    }
+    return parsed;
+  }
+
+  return trimmed.split(/\s+/);
 }
 
 function buildToolMessageContent(
