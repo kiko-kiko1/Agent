@@ -3,6 +3,11 @@ import { a2aTools } from "../multi-agent.ts";
 import { tools } from "../tools.ts";
 import { buildSkillSystemPrompt, loadSkillMeta } from "../agent/skill-loader.ts";
 import {
+  loadMemoryContext,
+  saveMemoryFromRun,
+  writeMemoryDiagnostics,
+} from "../agent/memory.ts";
+import {
   buildReviewPacket,
   writeReviewPacket,
   type ReviewPacket,
@@ -26,6 +31,10 @@ export async function runPiAgentTask(
     : availableTools;
   const skills = input.useSkills === false ? [] : loadSkillMeta();
   const skillPrompt = buildSkillSystemPrompt(skills);
+  const memory = await loadMemoryContext({
+    workspaceRoot: input.workspaceRoot,
+    config: input.memory,
+  });
   const enableMcpTools = input.allowedTools
     ? false
     : (input.enableMcpTools ?? true);
@@ -51,29 +60,109 @@ export async function runPiAgentTask(
   });
 
   agent.setSystemPrompt(
-    [input.systemPrompt ?? DEFAULT_SYSTEM_PROMPT, skillPrompt]
+    [input.systemPrompt ?? DEFAULT_SYSTEM_PROMPT, memory.prompt, skillPrompt]
       .filter(Boolean)
       .join("\n\n"),
   );
 
   let preflight: CodeReviewPreflight | undefined;
+  let effectiveInput = input.input;
+  let output = "";
+  let savedFiles: string[] = [];
+  const memoryWarnings = [...memory.warnings];
 
   try {
     preflight = await buildCodeReviewPreflight(input);
-    const effectiveInput = preflight?.effectiveInput ?? input.input;
+    effectiveInput = preflight?.effectiveInput ?? input.input;
     await agent.connect();
-    const output = await agent.run(effectiveInput, input.onChunk);
+    output = await agent.run(effectiveInput, input.onChunk);
     const finalOutput = preflight
       ? normalizeCodeReviewOutput(output, preflight)
       : output;
+    output = finalOutput;
+
+    const savedMemory = await saveMemorySafely({
+      input,
+      userInput: input.input,
+      output: finalOutput,
+      messages: agent.getMessages(),
+    });
+    savedFiles = savedMemory.savedFiles;
+    memoryWarnings.push(...savedMemory.warnings);
+    await writeMemoryDiagnosticsSafely({
+      artifactDir: input.artifactDir,
+      loadedFiles: memory.loadedFiles,
+      savedFiles,
+      warnings: memoryWarnings,
+    });
 
     return {
       output: finalOutput,
       messages: agent.getMessages(),
       contextUsage: agent.getContextUsage(),
+      memory: {
+        loadedFiles: memory.loadedFiles,
+        savedFiles,
+        warnings: memoryWarnings,
+      },
     };
+  } catch (error) {
+    const savedMemory = await saveMemorySafely({
+      input,
+      userInput: input.input,
+      output: output || (error instanceof Error ? error.message : String(error)),
+      messages: agent.getMessages(),
+    });
+    savedFiles = savedMemory.savedFiles;
+    memoryWarnings.push(...savedMemory.warnings);
+    await writeMemoryDiagnosticsSafely({
+      artifactDir: input.artifactDir,
+      loadedFiles: memory.loadedFiles,
+      savedFiles,
+      warnings: memoryWarnings,
+    });
+    throw error;
   } finally {
     await agent.disconnect();
+  }
+}
+
+async function saveMemorySafely(input: {
+  input: PiAgentAdapterInput;
+  userInput: string;
+  output: string;
+  messages: ReturnType<Agent["getMessages"]>;
+}): Promise<{ savedFiles: string[]; warnings: string[] }> {
+  try {
+    return await saveMemoryFromRun({
+      workspaceRoot: input.input.workspaceRoot,
+      artifactDir: input.input.artifactDir,
+      config: input.input.memory,
+      userInput: input.userInput,
+      output: input.output,
+      messages: input.messages,
+      taskId: input.input.taskId,
+    });
+  } catch (error) {
+    return {
+      savedFiles: [],
+      warnings: [
+        `memory 保存失败：${error instanceof Error ? error.message : String(error)}`,
+      ],
+    };
+  }
+}
+
+async function writeMemoryDiagnosticsSafely(input: {
+  artifactDir: string;
+  loadedFiles: string[];
+  savedFiles: string[];
+  warnings: string[];
+}): Promise<void> {
+  try {
+    await writeMemoryDiagnostics(input);
+  } catch {
+    // Memory diagnostics must not change the outcome of the user task.
   }
 }
 

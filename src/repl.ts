@@ -80,6 +80,11 @@ async function processInput(line: string) {
         maxSteps: 10,
         useSkills: true,
         enableMcpTools: true,
+        memory: {
+          enabled: true,
+          entrypoint: "repl",
+          sessionId: "repl",
+        },
         checks: [],
       },
       {

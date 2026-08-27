@@ -1,3 +1,5 @@
+import type { MemoryConfig } from "../agent/memory.ts";
+
 export interface PiHarnessTask {
   id: string;
   title?: string;
@@ -10,6 +12,7 @@ export interface PiHarnessTask {
   useSkills?: boolean;
   enableMcpTools?: boolean;
   allowedTools?: string[];
+  memory?: MemoryConfig;
   checks?: PiHarnessCheck[];
 }
 
@@ -56,6 +59,11 @@ export interface PiHarnessRunResult {
   resultPath: string;
   output: string;
   checks: PiHarnessCheckResult[];
+  memory?: {
+    loadedFiles: string[];
+    savedFiles: string[];
+    warnings: string[];
+  };
   error?: {
     name: string;
     message: string;
@@ -68,6 +76,7 @@ export interface PiHarnessRunOptions {
 }
 
 export interface PiAgentAdapterInput {
+  taskId?: string;
   input: string;
   workspaceRoot: string;
   artifactDir: string;
@@ -77,6 +86,7 @@ export interface PiAgentAdapterInput {
   useSkills?: boolean;
   enableMcpTools?: boolean;
   allowedTools?: string[];
+  memory?: MemoryConfig;
   onChunk?: (chunk: string) => void;
 }
 
@@ -84,4 +94,9 @@ export interface PiAgentAdapterOutput {
   output: string;
   messages: unknown[];
   contextUsage: unknown;
+  memory?: {
+    loadedFiles: string[];
+    savedFiles: string[];
+    warnings: string[];
+  };
 }

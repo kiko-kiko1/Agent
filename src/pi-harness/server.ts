@@ -147,6 +147,7 @@ function normalizeHttpTask(value: unknown, source: string): PiHarnessTask {
       typeof value.useSkills === "boolean" ? value.useSkills : true,
     enableMcpTools:
       typeof value.enableMcpTools === "boolean" ? value.enableMcpTools : true,
+    memory: normalizeHttpMemory(value.memory),
   };
 
   try {
@@ -158,6 +159,34 @@ function normalizeHttpTask(value: unknown, source: string): PiHarnessTask {
       error instanceof Error ? error.message : String(error),
     );
   }
+}
+
+function normalizeHttpMemory(value: unknown): Record<string, unknown> {
+  if (value === undefined) {
+    return {
+      enabled: true,
+      entrypoint: "api",
+      sessionId: "api",
+    };
+  }
+
+  if (!isRecord(value)) {
+    throw new HttpError(
+      400,
+      "invalid_memory",
+      'Request field "memory" must be an object.',
+    );
+  }
+
+  return {
+    ...value,
+    entrypoint:
+      typeof value.entrypoint === "string" ? value.entrypoint : "api",
+    sessionId:
+      typeof value.sessionId === "string" && value.sessionId.trim()
+        ? value.sessionId
+        : "api",
+  };
 }
 
 async function readJsonBody(request: IncomingMessage): Promise<unknown> {

@@ -30,6 +30,7 @@ export async function runPiHarnessTask(
   let output = "";
   let checks: PiHarnessCheckResult[] = [];
   let error: PiHarnessRunResult["error"] | undefined;
+  let memory: PiHarnessRunResult["memory"] | undefined;
   let status: PiHarnessRunResult["status"] = "passed";
 
   const previousCwd = process.cwd();
@@ -37,6 +38,7 @@ export async function runPiHarnessTask(
     process.chdir(workspaceRoot);
     const adapterOutput = await withTimeout(
       runPiAgentTask({
+        taskId: task.id,
         input: task.input,
         workspaceRoot,
         artifactDir,
@@ -46,6 +48,7 @@ export async function runPiHarnessTask(
         useSkills: task.useSkills,
         enableMcpTools: task.enableMcpTools,
         allowedTools: task.allowedTools,
+        memory: task.memory,
         onChunk: options.onChunk,
       }),
       task.timeoutMs,
@@ -53,6 +56,7 @@ export async function runPiHarnessTask(
     );
 
     output = adapterOutput.output;
+    memory = adapterOutput.memory;
     await writeFile(`${artifactDir}/output.md`, output, "utf-8");
     await writeFile(resultPath, output, "utf-8");
     await writeJson(`${artifactDir}/messages.json`, adapterOutput.messages);
@@ -60,6 +64,9 @@ export async function runPiHarnessTask(
       `${artifactDir}/context-usage.json`,
       adapterOutput.contextUsage,
     );
+    if (adapterOutput.memory) {
+      await writeJson(`${artifactDir}/memory.json`, adapterOutput.memory);
+    }
 
     checks = await runPiHarnessChecks({
       checks: task.checks ?? [],
@@ -94,6 +101,7 @@ export async function runPiHarnessTask(
     resultPath,
     output,
     checks,
+    memory,
     error,
   };
 

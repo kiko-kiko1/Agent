@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import type { MemoryConfig } from "../agent/memory.ts";
 import type { PiHarnessCheck, PiHarnessTask } from "./types.ts";
 
 export async function loadPiHarnessTask(path: string): Promise<PiHarnessTask> {
@@ -26,6 +27,9 @@ export function validatePiHarnessTask(
   const checks = checksValue === undefined
     ? undefined
     : validateChecks(checksValue, source);
+  const memory = value.memory === undefined
+    ? undefined
+    : validateMemoryConfig(value.memory, source);
 
   return {
     id,
@@ -39,7 +43,42 @@ export function validatePiHarnessTask(
     useSkills: readBoolean(value, "useSkills"),
     enableMcpTools: readBoolean(value, "enableMcpTools"),
     allowedTools: readStringArray(value, "allowedTools"),
+    memory,
     checks,
+  };
+}
+
+function validateMemoryConfig(value: unknown, source: string): MemoryConfig {
+  if (!isRecord(value)) {
+    throw new Error(`PI task field "memory" must be an object: ${source}`);
+  }
+
+  const entrypoint = readString(value, "entrypoint");
+  if (
+    entrypoint !== undefined &&
+    entrypoint !== "repl" &&
+    entrypoint !== "api"
+  ) {
+    throw new Error(
+      `PI task field "memory.entrypoint" must be "repl" or "api": ${source}`,
+    );
+  }
+
+  return {
+    enabled: readBoolean(value, "enabled"),
+    rootDir: readString(value, "rootDir"),
+    sessionId: readString(value, "sessionId"),
+    entrypoint,
+    includeAgentInstructions: readBoolean(value, "includeAgentInstructions"),
+    includeUserMemory: readBoolean(value, "includeUserMemory"),
+    includeAutoMemory: readBoolean(value, "includeAutoMemory"),
+    autoSave: readBoolean(value, "autoSave"),
+    maxInjectedChars: readNumber(value, "maxInjectedChars"),
+    instructionFilenames: readStringArray(value, "instructionFilenames"),
+    fallbackInstructionFilenames: readStringArray(
+      value,
+      "fallbackInstructionFilenames",
+    ),
   };
 }
 
